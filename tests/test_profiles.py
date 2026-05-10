@@ -1,5 +1,6 @@
 """Unit tests for profile management."""
 
+import json
 import os
 import subprocess
 import sys
@@ -98,12 +99,22 @@ def test_delete_profile_can_delete_data():
 
 
 def test_bulk_create_profiles():
-    profiles = bulk_create_profiles(3, "Batch", id_prefix="batch")
+    profiles = bulk_create_profiles(
+        3,
+        "Batch",
+        id_prefix="batch",
+        fingerprint_profile="windows_chrome_desktop_1080p",
+        proxy_id=None,
+        tags="batch, windows",
+    )
 
     assert [p.id for p in profiles] == ["batch-001", "batch-002", "batch-003"]
     assert [p.name for p in profiles] == ["Batch 001", "Batch 002", "Batch 003"]
     assert len({p.fingerprint_seed for p in profiles}) == 3
     assert all(Path(p.user_data_dir).exists() for p in profiles)
+    assert all(p.fingerprint_profile == "windows_chrome_desktop_1080p" for p in profiles)
+    assert all(p.viewport_width == 1920 for p in profiles)
+    assert all(p.tags == "batch, windows" for p in profiles)
 
 
 def test_load_profile_dir_registers_external_data_path(tmp_path):
@@ -155,8 +166,13 @@ def test_build_profile_launch_kwargs():
     assert kwargs["locale"] == "de-DE"
     assert kwargs["headless"] is False
     assert kwargs["humanize"] is True
+    assert kwargs["viewport"] is None
+    assert "Chrome/" in kwargs["user_agent"]
+    assert kwargs["extra_http_headers"]["sec-ch-ua-platform"] == '"Windows"'
+    assert "Win32" in kwargs["platform_init_script"]
     assert f"--fingerprint={profile.fingerprint_seed}" in kwargs["args"]
     assert "--fingerprint-platform=windows" in kwargs["args"]
+    assert any(arg.startswith("--user-agent=") for arg in kwargs["args"])
 
 
 def test_build_profile_launch_kwargs_runtime_overrides_do_not_mutate_profile():
@@ -169,6 +185,73 @@ def test_build_profile_launch_kwargs_runtime_overrides_do_not_mutate_profile():
     assert kwargs["geoip"] is True
     assert get_profile(profile.id).proxy == "http://stored:8080"
     assert get_profile(profile.id).headless is False
+
+
+def test_store_launch_kwargs_syncs_proxy_save_geo(monkeypatch, tmp_path):
+    store = ProfileStore(tmp_path / "workspace")
+    profile = store.create_profile("Account", proxy="http://proxy:8080", geoip_mode="proxy-save")
+
+    def fake_resolve_proxy_geo_with_ip(_proxy_url):
+        return "America/Los_Angeles", "en-US", "15.181.1.51"
+
+    monkeypatch.setattr("cloakbrowser.geoip.resolve_proxy_geo_with_ip", fake_resolve_proxy_geo_with_ip)
+
+    kwargs = store.build_profile_launch_kwargs(profile)
+    updated = store.get_profile(profile.id)
+
+    assert kwargs["timezone"] == "America/Los_Angeles"
+    assert kwargs["locale"] == "en-US"
+    assert kwargs["geoip"] is True
+    assert updated.timezone == "America/Los_Angeles"
+    assert updated.locale == "en-US"
+
+
+def test_store_launch_kwargs_syncs_public_save_geo(monkeypatch, tmp_path):
+    store = ProfileStore(tmp_path / "workspace")
+    profile = store.create_profile("Account", geoip_mode="public-save")
+
+    def fake_resolve_public_geo_with_ip():
+        return "America/Los_Angeles", "en-US", "15.181.1.51"
+
+    monkeypatch.setattr("cloakbrowser.geoip.resolve_public_geo_with_ip", fake_resolve_public_geo_with_ip)
+
+    kwargs = store.build_profile_launch_kwargs(profile)
+    updated = store.get_profile(profile.id)
+
+    assert kwargs["timezone"] == "America/Los_Angeles"
+    assert kwargs["locale"] == "en-US"
+    assert "--fingerprint-webrtc-ip=15.181.1.51" in kwargs["args"]
+    assert updated.timezone == "America/Los_Angeles"
+    assert updated.locale == "en-US"
+
+
+def test_store_launch_kwargs_uses_public_geo_without_saving(monkeypatch, tmp_path):
+    store = ProfileStore(tmp_path / "workspace")
+    profile = store.create_profile("Account", geoip_mode="public")
+
+    def fake_resolve_public_geo_with_ip():
+        return "America/Los_Angeles", "en-US", "15.181.1.51"
+
+    monkeypatch.setattr("cloakbrowser.geoip.resolve_public_geo_with_ip", fake_resolve_public_geo_with_ip)
+
+    kwargs = store.build_profile_launch_kwargs(profile)
+    updated = store.get_profile(profile.id)
+
+    assert kwargs["timezone"] == "America/Los_Angeles"
+    assert kwargs["locale"] == "en-US"
+    assert updated.timezone is None
+    assert updated.locale is None
+
+
+def test_store_launch_kwargs_sets_google_search_provider(tmp_path):
+    store = ProfileStore(tmp_path / "workspace")
+    profile = store.create_profile("Account")
+
+    store.build_profile_launch_kwargs(profile)
+
+    preferences = json.loads((Path(profile.user_data_dir) / "Default" / "Preferences").read_text(encoding="utf-8"))
+    assert preferences["default_search_provider"]["name"] == "Google"
+    assert preferences["default_search_provider"]["search_url"] == "https://www.google.com/search?q={searchTerms}"
 
 
 def test_launch_profile_uses_persistent_context(monkeypatch):

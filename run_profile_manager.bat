@@ -3,6 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 set "PYTHON=%~dp0.venv\Scripts\python.exe"
+set "CLOAKBROWSER_UA_CHROME_MAJOR=148"
 
 if not exist "%PYTHON%" (
     echo Virtual environment not found at:

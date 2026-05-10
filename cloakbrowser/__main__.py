@@ -85,6 +85,10 @@ def cmd_profile_create(args: argparse.Namespace) -> None:
         notes=args.notes,
         profile_id=args.id,
         workspace=args.workspace,
+        fingerprint_profile=args.fingerprint_profile,
+        proxy_id=args.proxy_id,
+        tags=args.tags,
+        geoip_mode=args.geoip_mode,
     )
     print(f"Created profile {profile.id}: {profile.name}")
     print(f"Data: {profile.user_data_dir}")
@@ -105,6 +109,10 @@ def cmd_profile_bulk_create(args: argparse.Namespace) -> None:
         humanize=not args.no_humanize,
         notes=args.notes,
         workspace=args.workspace,
+        fingerprint_profile=args.fingerprint_profile,
+        proxy_id=args.proxy_id,
+        tags=args.tags,
+        geoip_mode=args.geoip_mode,
     )
     print(f"Created {len(profiles)} profiles")
     for profile in profiles:
@@ -126,6 +134,10 @@ def cmd_profile_load_dir(args: argparse.Namespace) -> None:
         headless=args.headless,
         humanize=not args.no_humanize,
         notes=args.notes,
+        fingerprint_profile=args.fingerprint_profile,
+        proxy_id=args.proxy_id,
+        tags=args.tags,
+        geoip_mode=args.geoip_mode,
     )
     print(f"Loaded profile {profile.id}: {profile.name}")
     print(f"Data: {profile.user_data_dir}")
@@ -152,6 +164,8 @@ def cmd_profile_info(args: argparse.Namespace) -> None:
     print(f"Data:        {profile.user_data_dir}")
     print(f"Fingerprint: {profile.fingerprint_seed}")
     print(f"Platform:    {profile.platform}")
+    print(f"Fingerprint profile: {profile.fingerprint_profile or '-'}")
+    print(f"Proxy ID:    {profile.proxy_id or '-'}")
     print(f"Proxy:       {profile.proxy or '-'}")
     print(f"Timezone:    {profile.timezone or '-'}")
     print(f"Locale:      {profile.locale or '-'}")
@@ -170,6 +184,10 @@ def cmd_profile_update(args: argparse.Namespace) -> None:
         "locale": args.locale,
         "platform": args.platform,
         "notes": args.notes,
+        "fingerprint_profile": args.fingerprint_profile,
+        "proxy_id": args.proxy_id,
+        "tags": args.tags,
+        "geoip_mode": args.geoip_mode,
     }
     if args.headless is not None:
         fields["headless"] = args.headless
@@ -195,7 +213,9 @@ def cmd_profile_delete(args: argparse.Namespace) -> None:
 def cmd_profile_launch(args: argparse.Namespace) -> None:
     from .profiles import launch_profile
 
-    overrides = {"geoip": args.geoip}
+    overrides = {}
+    if args.geoip:
+        overrides["geoip"] = True
     if args.headless is not None:
         overrides["headless"] = args.headless
     if args.proxy:
@@ -203,8 +223,7 @@ def cmd_profile_launch(args: argparse.Namespace) -> None:
 
     context = launch_profile(args.profile, workspace=args.workspace, **overrides)
     try:
-        pages = context.pages
-        page = pages[0] if pages else context.new_page()
+        page = context.new_page()
         if args.url:
             page.goto(args.url)
         input("Profile launched. Press Enter to close...")
@@ -216,6 +235,179 @@ def cmd_profile_gui(args: argparse.Namespace) -> None:
     from .profile_gui import run_profile_gui
 
     run_profile_gui(args.workspace)
+
+
+def cmd_profile_fingerprints(args: argparse.Namespace) -> None:
+    from .fingerprints import list_fingerprint_presets
+
+    for preset in list_fingerprint_presets():
+        print(f"{preset.id}\t{preset.name}\tplatform={preset.platform}\twindow={preset.window_mode}")
+
+
+def cmd_profile_diagnose(args: argparse.Namespace) -> None:
+    from .profiles import ProfileStore
+    from .user_agent import get_chromium_version_for_user_agent
+
+    store = ProfileStore(args.workspace)
+    profile = store.get_profile(args.profile)
+    kwargs = store.build_profile_launch_kwargs(profile)
+    print(f"ID:          {profile.id}")
+    print(f"Name:        {profile.name}")
+    print(f"Fingerprint: {profile.fingerprint_seed}")
+    print(f"Preset:      {profile.fingerprint_profile or '-'}")
+    print(f"Platform:    {profile.platform}")
+    print(f"Proxy ID:    {profile.proxy_id or '-'}")
+    print(f"Proxy:       {kwargs.get('proxy') or '-'}")
+    print(f"Timezone:    {kwargs.get('timezone') or '-'}")
+    print(f"Locale:      {kwargs.get('locale') or '-'}")
+    print(f"Viewport:    {kwargs.get('viewport')}")
+    print(f"Chromium:    {get_chromium_version_for_user_agent()}")
+    print(f"User-Agent:  {kwargs.get('user_agent') or '-'}")
+    print(f"Runtime JS:  {'enabled' if kwargs.get('platform_init_script') else 'disabled'}")
+    print("CH Headers:")
+    for key, value in (kwargs.get("extra_http_headers") or {}).items():
+        print(f"  {key}: {value}")
+    print("Args:")
+    for arg in kwargs["args"]:
+        print(f"  {arg}")
+
+
+def cmd_profile_audio_diagnose(args: argparse.Namespace) -> None:
+    from .browser import launch_persistent_context
+    from .profiles import ProfileStore
+
+    store = ProfileStore(args.workspace)
+    profile = store.get_profile(args.profile)
+    kwargs = store.build_profile_launch_kwargs(profile, viewport=None)
+    context = launch_persistent_context(profile.user_data_dir, **kwargs)
+    try:
+        page = context.new_page()
+        page.goto("about:blank")
+        result = page.evaluate(
+            """async () => {
+              const ctx = new OfflineAudioContext(1, 5000, 44100);
+              const osc = ctx.createOscillator();
+              const compressor = ctx.createDynamicsCompressor();
+              osc.type = 'triangle';
+              osc.frequency.value = 10000;
+              osc.connect(compressor);
+              compressor.connect(ctx.destination);
+              osc.start(0);
+              const buffer = await ctx.startRendering();
+              const data = buffer.getChannelData(0);
+              let denseSum = 0;
+              let nonZeroSamples = 0;
+              let minSample = Infinity;
+              let maxSample = -Infinity;
+              for (let i = 0; i < data.length; i++) {
+                const value = data[i];
+                denseSum += Math.abs(value);
+                if (value !== 0) nonZeroSamples += 1;
+                if (value < minSample) minSample = value;
+                if (value > maxSample) maxSample = value;
+              }
+              return {
+                sampleRate: ctx.sampleRate,
+                length: data.length,
+                denseSum,
+                nonZeroSamples,
+                minSample,
+                maxSample,
+                status: denseSum > 0 && nonZeroSamples > 0 ? 'ok' : 'zero-output',
+                hasUAData: !!navigator.userAgentData,
+                hasRuntime: !!(window.chrome && window.chrome.runtime),
+              };
+            }"""
+        )
+    finally:
+        context.close()
+    for key, value in result.items():
+        print(f"{key}: {value}")
+
+
+def cmd_profile_sync_geo(args: argparse.Namespace) -> None:
+    from .profiles import sync_profile_geo
+
+    profile = sync_profile_geo(args.profile, workspace=args.workspace)
+    print(f"Synced {profile.id}: timezone={profile.timezone or '-'} locale={profile.locale or '-'}")
+
+
+def cmd_profile_import_csv(args: argparse.Namespace) -> None:
+    from .profiles import import_profiles_csv
+
+    profiles = import_profiles_csv(args.path, workspace=args.workspace, update_existing=args.update_existing)
+    print(f"Imported {len(profiles)} profiles")
+
+
+def cmd_profile_export_csv(args: argparse.Namespace) -> None:
+    from .profiles import export_profiles_csv
+
+    export_profiles_csv(args.path, workspace=args.workspace)
+    print(f"Exported profiles to {args.path}")
+
+
+def cmd_proxy_add(args: argparse.Namespace) -> None:
+    from .profiles import create_proxy
+
+    proxy = create_proxy(
+        name=args.name,
+        server=args.server,
+        proxy_id=args.id,
+        username=args.username,
+        password=args.password,
+        country=args.country,
+        timezone=args.timezone,
+        locale=args.locale,
+        notes=args.notes,
+        workspace=args.workspace,
+    )
+    print(f"Created proxy {proxy.id}: {proxy.name}")
+
+
+def cmd_proxy_list(args: argparse.Namespace) -> None:
+    from .profiles import list_proxies
+
+    proxies = list_proxies(workspace=args.workspace)
+    if not proxies:
+        print("No proxies found.")
+        return
+    for proxy in proxies:
+        print(f"{proxy.id}\t{proxy.name}\t{proxy.server}\tstatus={proxy.status or '-'}\texit_ip={proxy.exit_ip or '-'}")
+
+
+def cmd_proxy_check(args: argparse.Namespace) -> None:
+    from .profiles import check_proxy
+
+    proxy = check_proxy(args.proxy, workspace=args.workspace, save=args.save)
+    print(f"Proxy {proxy.id}: status={proxy.status or '-'} exit_ip={proxy.exit_ip or '-'} timezone={proxy.timezone or '-'} locale={proxy.locale or '-'}")
+
+
+def cmd_proxy_delete(args: argparse.Namespace) -> None:
+    from .profiles import delete_proxy
+
+    proxy = delete_proxy(args.proxy, workspace=args.workspace)
+    print(f"Deleted proxy {proxy.id}: {proxy.name}")
+
+
+def cmd_proxy_import_csv(args: argparse.Namespace) -> None:
+    from .profiles import import_proxies_csv
+
+    proxies = import_proxies_csv(args.path, workspace=args.workspace, update_existing=args.update_existing)
+    print(f"Imported {len(proxies)} proxies")
+
+
+def cmd_proxy_export_csv(args: argparse.Namespace) -> None:
+    from .profiles import export_proxies_csv
+
+    export_proxies_csv(args.path, workspace=args.workspace, include_passwords=args.include_passwords)
+    print(f"Exported proxies to {args.path}")
+
+
+def cmd_profile_assign_proxy(args: argparse.Namespace) -> None:
+    from .profiles import assign_proxy
+
+    profile = assign_proxy(args.profile, args.proxy, workspace=args.workspace)
+    print(f"Assigned proxy {args.proxy} to profile {profile.id}")
 
 
 def _add_profile_commands(sub: argparse._SubParsersAction) -> None:
@@ -234,6 +426,10 @@ def _add_profile_commands(sub: argparse._SubParsersAction) -> None:
         parser.add_argument("--headless", action="store_true")
         parser.add_argument("--no-humanize", action="store_true")
         parser.add_argument("--notes")
+        parser.add_argument("--fingerprint-profile")
+        parser.add_argument("--proxy-id")
+        parser.add_argument("--tags")
+        parser.add_argument("--geoip-mode", choices=["manual", "proxy", "proxy-save", "public", "public-save"])
 
     create = profile_sub.add_parser("create", help="Create a profile")
     add_workspace_arg(create)
@@ -277,6 +473,10 @@ def _add_profile_commands(sub: argparse._SubParsersAction) -> None:
     update.add_argument("--timezone")
     update.add_argument("--locale")
     update.add_argument("--platform", choices=["windows", "macos", "linux"])
+    update.add_argument("--fingerprint-profile")
+    update.add_argument("--proxy-id")
+    update.add_argument("--tags")
+    update.add_argument("--geoip-mode", choices=["manual", "proxy", "proxy-save", "public", "public-save"])
     headless_group = update.add_mutually_exclusive_group()
     headless_group.add_argument("--headless", dest="headless", action="store_true")
     headless_group.add_argument("--headed", dest="headless", action="store_false")
@@ -304,6 +504,84 @@ def _add_profile_commands(sub: argparse._SubParsersAction) -> None:
     launch_headless.add_argument("--headless", dest="headless", action="store_true")
     launch_headless.add_argument("--headed", dest="headless", action="store_false")
     launch.set_defaults(headless=None, func=cmd_profile_launch)
+
+    fingerprints = profile_sub.add_parser("fingerprints", help="List built-in fingerprint presets")
+    fingerprints.set_defaults(func=cmd_profile_fingerprints)
+
+    diagnose = profile_sub.add_parser("diagnose", help="Show resolved launch configuration for a profile")
+    add_workspace_arg(diagnose)
+    diagnose.add_argument("profile")
+    diagnose.set_defaults(func=cmd_profile_diagnose)
+
+    audio_diagnose = profile_sub.add_parser("audio-diagnose", help="Measure runtime audio fingerprint sums for a profile")
+    add_workspace_arg(audio_diagnose)
+    audio_diagnose.add_argument("profile")
+    audio_diagnose.set_defaults(func=cmd_profile_audio_diagnose)
+
+    sync_geo = profile_sub.add_parser("sync-geo", help="Sync profile timezone and locale from its proxy")
+    add_workspace_arg(sync_geo)
+    sync_geo.add_argument("profile")
+    sync_geo.set_defaults(func=cmd_profile_sync_geo)
+
+    assign_proxy_cmd = profile_sub.add_parser("assign-proxy", help="Assign a saved proxy to a profile")
+    add_workspace_arg(assign_proxy_cmd)
+    assign_proxy_cmd.add_argument("profile")
+    assign_proxy_cmd.add_argument("proxy")
+    assign_proxy_cmd.set_defaults(func=cmd_profile_assign_proxy)
+
+    import_csv = profile_sub.add_parser("import-csv", help="Import profiles from CSV")
+    add_workspace_arg(import_csv)
+    import_csv.add_argument("path")
+    import_csv.add_argument("--update-existing", action="store_true")
+    import_csv.set_defaults(func=cmd_profile_import_csv)
+
+    export_csv = profile_sub.add_parser("export-csv", help="Export profiles to CSV")
+    add_workspace_arg(export_csv)
+    export_csv.add_argument("path")
+    export_csv.set_defaults(func=cmd_profile_export_csv)
+
+    proxy = profile_sub.add_parser("proxy", help="Manage saved proxies")
+    proxy_sub = proxy.add_subparsers(dest="proxy_command")
+
+    proxy_add = proxy_sub.add_parser("add", help="Add a proxy")
+    add_workspace_arg(proxy_add)
+    proxy_add.add_argument("--id")
+    proxy_add.add_argument("--name", required=True)
+    proxy_add.add_argument("--server", required=True)
+    proxy_add.add_argument("--username")
+    proxy_add.add_argument("--password")
+    proxy_add.add_argument("--country")
+    proxy_add.add_argument("--timezone")
+    proxy_add.add_argument("--locale")
+    proxy_add.add_argument("--notes")
+    proxy_add.set_defaults(func=cmd_proxy_add)
+
+    proxy_list = proxy_sub.add_parser("list", help="List proxies")
+    add_workspace_arg(proxy_list)
+    proxy_list.set_defaults(func=cmd_proxy_list)
+
+    proxy_check = proxy_sub.add_parser("check", help="Check proxy exit IP and GeoIP")
+    add_workspace_arg(proxy_check)
+    proxy_check.add_argument("proxy")
+    proxy_check.add_argument("--save", action="store_true")
+    proxy_check.set_defaults(func=cmd_proxy_check)
+
+    proxy_delete = proxy_sub.add_parser("delete", help="Delete proxy")
+    add_workspace_arg(proxy_delete)
+    proxy_delete.add_argument("proxy")
+    proxy_delete.set_defaults(func=cmd_proxy_delete)
+
+    proxy_import = proxy_sub.add_parser("import-csv", help="Import proxies from CSV")
+    add_workspace_arg(proxy_import)
+    proxy_import.add_argument("path")
+    proxy_import.add_argument("--update-existing", action="store_true")
+    proxy_import.set_defaults(func=cmd_proxy_import_csv)
+
+    proxy_export = proxy_sub.add_parser("export-csv", help="Export proxies to CSV")
+    add_workspace_arg(proxy_export)
+    proxy_export.add_argument("path")
+    proxy_export.add_argument("--include-passwords", action="store_true")
+    proxy_export.set_defaults(func=cmd_proxy_export_csv)
 
 
 def main() -> None:

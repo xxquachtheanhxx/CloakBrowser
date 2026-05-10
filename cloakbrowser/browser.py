@@ -252,6 +252,7 @@ def launch_persistent_context(
     humanize: bool = False,
     human_preset: HumanPreset = "default",
     human_config: HumanConfigOverrides | None = None,
+    platform_init_script: str | None = None,
     **kwargs: Any,
 ) -> Any:
     """Launch stealth browser with a persistent profile and return a BrowserContext.
@@ -349,6 +350,8 @@ def launch_persistent_context(
             pw.stop()
 
     context.close = _close_with_cleanup
+    if platform_init_script:
+        context.add_init_script(platform_init_script)
 
     # Human-like behavioral patching
     if humanize:
@@ -376,6 +379,7 @@ async def launch_persistent_context_async(
     humanize: bool = False,
     human_preset: HumanPreset = "default",
     human_config: HumanConfigOverrides | None = None,
+    platform_init_script: str | None = None,
     **kwargs: Any,
 ) -> Any:
     """Async version of launch_persistent_context().
@@ -475,6 +479,8 @@ async def launch_persistent_context_async(
             await pw.stop()
 
     context.close = _close_with_cleanup
+    if platform_init_script:
+        await context.add_init_script(platform_init_script)
 
     # Human-like behavioral patching (async variant)
     if humanize:

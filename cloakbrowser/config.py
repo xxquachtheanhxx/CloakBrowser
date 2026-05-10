@@ -31,7 +31,7 @@ PLATFORM_CHROMIUM_VERSIONS: dict[str, str] = {
 # --enable-unsafe-swiftshader: forces software WebGL rendering via SwiftShader,
 #   producing a distinctive renderer string that no real user browser has
 # ---------------------------------------------------------------------------
-IGNORE_DEFAULT_ARGS = ["--enable-automation", "--enable-unsafe-swiftshader"]
+IGNORE_DEFAULT_ARGS = ["--enable-automation", "--enable-unsafe-swiftshader", "--no-sandbox"]
 
 # ---------------------------------------------------------------------------
 # Default stealth arguments passed to the patched Chromium binary.
@@ -46,10 +46,9 @@ def get_default_stealth_args() -> list[str]:
     seed = random.randint(10000, 99999)
     system = platform.system()
 
-    base = [
-        "--no-sandbox",
-        f"--fingerprint={seed}",
-    ]
+    base = [f"--fingerprint={seed}"]
+    if system == "Linux":
+        base.insert(0, "--no-sandbox")
 
     if system == "Darwin":
         # Tell the fingerprint patches we're on macOS so GPU/UA match natively

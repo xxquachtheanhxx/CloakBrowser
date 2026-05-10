@@ -152,6 +152,50 @@ _IP_ECHO_URLS = [
 ]
 
 
+def resolve_public_geo_with_ip() -> tuple[str | None, str | None, str | None]:
+    db_path = _ensure_geoip_db()
+    if db_path is None:
+        return None, None, None
+    ip = _resolve_public_ip()
+    if ip is None:
+        return None, None, None
+    try:
+        import geoip2.database  # noqa: F811
+    except ImportError:
+        raise ImportError(
+            "geoip2 is required for public GeoIP. Install it with:\n"
+            "  pip install cloakbrowser[geoip]"
+        ) from None
+    try:
+        with geoip2.database.Reader(str(db_path)) as reader:
+            resp = reader.city(ip)
+            timezone = resp.location.time_zone
+            country = resp.country.iso_code
+            locale = COUNTRY_LOCALE_MAP.get(country) if country else None
+            logger.debug("Public GeoIP: %s → tz=%s, country=%s, locale=%s", ip, timezone, country, locale)
+            return timezone, locale, ip
+    except Exception as exc:
+        logger.warning("GeoIP lookup failed for public IP %s: %s", ip, exc)
+        return None, None, ip
+
+
+def _resolve_public_ip() -> str | None:
+    import httpx
+
+    for url in _IP_ECHO_URLS:
+        try:
+            resp = httpx.get(url, timeout=10.0)
+            resp.raise_for_status()
+            ip = resp.text.strip()
+            ipaddress.ip_address(ip)
+            logger.debug("Public IP via %s: %s", url, ip)
+            return ip
+        except Exception:
+            continue
+    logger.warning("Failed to discover public IP")
+    return None
+
+
 def _resolve_exit_ip(proxy_url: str) -> str | None:
     """Discover the proxy's actual exit IP by connecting through it."""
     import httpx
